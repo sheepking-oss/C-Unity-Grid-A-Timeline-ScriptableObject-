@@ -2,6 +2,7 @@ using UnityEngine;
 using TurnBasedTactics.Enums;
 using TurnBasedTactics.DataStructures;
 using TurnBasedTactics.ScriptableObjects;
+using System.Collections.Generic;
 
 namespace TurnBasedTactics.Grid
 {
@@ -64,5 +65,149 @@ namespace TurnBasedTactics.Grid
             HCost = 0;
             Parent = null;
         }
+
+        public bool CanBePassedBy(Character.Character mover)
+        {
+            if (!IsWalkable)
+                return false;
+
+            if (!IsOccupied)
+                return true;
+
+            if (Unit == null)
+                return true;
+
+            if (Unit == mover)
+                return true;
+
+            if (Unit.Team == mover.Team)
+                return true;
+
+            return false;
+        }
+
+        public bool CanBeStoppedOn(Character.Character mover)
+        {
+            if (!IsWalkable)
+                return false;
+
+            if (!IsOccupied)
+                return true;
+
+            if (Unit == null)
+                return true;
+
+            if (Unit == mover)
+                return true;
+
+            return false;
+        }
+
+        public bool IsBlockedByTerrain()
+        {
+            return TerrainData != null && TerrainData.IsBlocked;
+        }
+
+        public bool IsBlockedByEnemy(Team moverTeam)
+        {
+            if (!IsOccupied)
+                return false;
+
+            if (Unit == null)
+                return false;
+
+            return Unit.Team != moverTeam;
+        }
+
+        public bool IsBlockedByAlly(Team moverTeam)
+        {
+            if (!IsOccupied)
+                return false;
+
+            if (Unit == null)
+                return false;
+
+            return Unit.Team == moverTeam;
+        }
+
+        public List<GridCell> GetPassableNeighbors(GridManager gridManager, Character.Character mover)
+        {
+            List<GridCell> neighbors = new List<GridCell>();
+            
+            GridPosition[] directions = new GridPosition[]
+            {
+                new GridPosition(0, 1),
+                new GridPosition(0, -1),
+                new GridPosition(1, 0),
+                new GridPosition(-1, 0)
+            };
+
+            foreach (var dir in directions)
+            {
+                GridPosition neighborPos = Position + dir;
+                if (gridManager.IsValidPosition(neighborPos))
+                {
+                    GridCell neighbor = gridManager.GetCell(neighborPos);
+                    if (neighbor != null && neighbor.CanBePassedBy(mover))
+                    {
+                        neighbors.Add(neighbor);
+                    }
+                }
+            }
+
+            return neighbors;
+        }
+
+        public List<GridCell> GetStoppableNeighbors(GridManager gridManager, Character.Character mover)
+        {
+            List<GridCell> neighbors = new List<GridCell>();
+            
+            GridPosition[] directions = new GridPosition[]
+            {
+                new GridPosition(0, 1),
+                new GridPosition(0, -1),
+                new GridPosition(1, 0),
+                new GridPosition(-1, 0)
+            };
+
+            foreach (var dir in directions)
+            {
+                GridPosition neighborPos = Position + dir;
+                if (gridManager.IsValidPosition(neighborPos))
+                {
+                    GridCell neighbor = gridManager.GetCell(neighborPos);
+                    if (neighbor != null && neighbor.CanBeStoppedOn(mover))
+                    {
+                        neighbors.Add(neighbor);
+                    }
+                }
+            }
+
+            return neighbors;
+        }
+
+        public GridCellSaveData GetSaveData()
+        {
+            return new GridCellSaveData
+            {
+                PositionX = Position.X,
+                PositionY = Position.Y,
+                TerrainTypeId = TerrainData != null ? (int)TerrainData.TerrainType : -1,
+                IsWalkable = IsWalkable,
+                IsOccupied = IsOccupied,
+                UnitInstanceId = Unit != null ? Unit.GetInstanceID() : -1
+            };
+        }
+    }
+
+    [System.Serializable]
+    public class GridCellSaveData
+    {
+        public int PositionX;
+        public int PositionY;
+        public int TerrainTypeId;
+        public bool IsWalkable;
+        public bool IsOccupied;
+        public int UnitInstanceId;
     }
 }

@@ -1,6 +1,7 @@
 using UnityEngine;
 using TurnBasedTactics.Enums;
 using TurnBasedTactics.DataStructures;
+using TurnBasedTactics.Combat;
 using System.Collections.Generic;
 
 namespace TurnBasedTactics.ScriptableObjects
@@ -11,6 +12,16 @@ namespace TurnBasedTactics.ScriptableObjects
         [Header("技能类型")]
         [SerializeField] private SkillType _skillType;
         [SerializeField] private SkillTargetType _targetType;
+        
+        [Header("范围形状配置")]
+        [SerializeField] private RangeShape _rangeShape = RangeShape.Diamond;
+        [SerializeField] private AreaEffectShape _areaEffectShape = AreaEffectShape.Diamond;
+        [SerializeField] private LineShape _lineShape = LineShape.AnyDirection;
+        
+        [Header("视线检测配置")]
+        [SerializeField] private bool _requiresLineOfSight = true;
+        [SerializeField] private bool _checkTerrainForLOS = true;
+        [SerializeField] private bool _checkUnitsForLOS = true;
         
         [Header("技能参数")]
         [SerializeField] private int _mpCost = 0;
@@ -40,6 +51,12 @@ namespace TurnBasedTactics.ScriptableObjects
 
         public SkillType SkillType => _skillType;
         public SkillTargetType TargetType => _targetType;
+        public RangeShape RangeShape => _rangeShape;
+        public AreaEffectShape AreaEffectShape => _areaEffectShape;
+        public LineShape LineShape => _lineShape;
+        public bool RequiresLineOfSight => _requiresLineOfSight;
+        public bool CheckTerrainForLOS => _checkTerrainForLOS;
+        public bool CheckUnitsForLOS => _checkUnitsForLOS;
         public int MPCost => _mpCost;
         public int Cooldown => _cooldown;
         public int Range => _range;

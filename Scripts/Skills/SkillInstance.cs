@@ -343,5 +343,43 @@ namespace TurnBasedTactics.Skills
             _currentCooldown = 0;
             _isOnCooldown = false;
         }
+
+        public void SetCooldown(int cooldown)
+        {
+            _currentCooldown = cooldown;
+            _isOnCooldown = cooldown > 0;
+        }
+
+        public bool Use(Character.Character caster, Character.Character target)
+        {
+            if (!CanUse(caster))
+                return false;
+            
+            if (_skillData == null)
+                return false;
+
+            caster.ApplyMPCost(ActualMPCost);
+
+            List<GridCell> targetCells = new List<GridCell>();
+            GridCell targetCell = GridManager.Instance.GetCell(target.GridPosition);
+            if (targetCell != null)
+            {
+                targetCells.Add(targetCell);
+            }
+
+            ApplySkillEffect(caster, targetCells);
+
+            if (_skillData.Cooldown > 0)
+            {
+                _currentCooldown = _skillData.Cooldown;
+                _isOnCooldown = true;
+            }
+
+            AddExperience(10);
+
+            OnSkillUsed?.Invoke(this);
+
+            return true;
+        }
     }
 }
