@@ -1,8 +1,10 @@
 using UnityEngine;
 using TurnBasedTactics.Enums;
 using TurnBasedTactics.Character;
+using TurnBasedTactics.SaveSystem;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace TurnBasedTactics.TurnSystem
 {
@@ -28,6 +30,10 @@ namespace TurnBasedTactics.TurnSystem
         private Character _currentUnit;
         private bool _isBattleActive = false;
         private bool _isPaused = false;
+
+        private int _currentCharacterIndex = 0;
+        private List<int> _unitsThatMovedThisTurn = new List<int>();
+        private List<int> _unitsThatActedThisTurn = new List<int>();
 
         public int CurrentTurn => _currentTurn;
         public TurnPhase CurrentPhase => _currentPhase;
@@ -61,7 +67,11 @@ namespace TurnBasedTactics.TurnSystem
             _currentTurn = 1;
             _currentPhase = TurnPhase.StartTurn;
             _currentTeam = Team.Player;
+            _currentCharacterIndex = 0;
             _isBattleActive = true;
+
+            _unitsThatMovedThisTurn.Clear();
+            _unitsThatActedThisTurn.Clear();
 
             foreach (var unit in _allUnits)
             {
@@ -83,17 +93,20 @@ namespace TurnBasedTactics.TurnSystem
         {
             _currentPhase = TurnPhase.PlayerTurn;
             _currentTeam = Team.Player;
+            _currentCharacterIndex = 0;
+            
+            _unitsThatMovedThisTurn.Clear();
+            _unitsThatActedThisTurn.Clear();
+
             OnPhaseChanged?.Invoke(_currentPhase);
             OnTeamTurnStarted?.Invoke(_currentTeam);
 
-            // 恢复所有玩家单位的行动点数
             foreach (var unit in _playerUnits)
             {
                 unit.ResetActionPoints();
                 unit.ResetMovementPoints();
             }
 
-            // 选择第一个可行动的单位
             SelectNextUnit();
         }
 
@@ -101,18 +114,28 @@ namespace TurnBasedTactics.TurnSystem
         {
             _currentPhase = TurnPhase.EnemyTurn;
             _currentTeam = Team.Enemy;
+            _currentCharacterIndex = 0;
+
+            _unitsThatMovedThisTurn.Clear();
+            _unitsThatActedThisTurn.Clear();
+
             OnPhaseChanged?.Invoke(_currentPhase);
             OnTeamTurnStarted?.Invoke(_currentTeam);
 
-            // 恢复所有敌方单位的行动点数
             foreach (var unit in _enemyUnits)
             {
                 unit.ResetActionPoints();
                 unit.ResetMovementPoints();
             }
 
-            // 开始AI行动
-            StartCoroutine(ProcessEnemyTurn());
+            if (AI.AIManager.Instance != null)
+            {
+                AI.AIManager.Instance.StartEnemyTurn();
+            }
+            else
+            {
+                StartCoroutine(ProcessEnemyTurn());
+            }
         }
 
         private System.Collections.IEnumerator ProcessEnemyTurn()
@@ -123,10 +146,8 @@ namespace TurnBasedTactics.TurnSystem
                 {
                     _currentUnit = enemy;
                     
-                    // 等待AI模块处理
                     yield return new WaitForSeconds(0.5f);
                     
-                    // 检查战斗是否结束
                     if (CheckBattleEnd())
                     {
                         yield break;
@@ -134,8 +155,13 @@ namespace TurnBasedTactics.TurnSystem
                 }
             }
 
-            // 敌方回合结束，进入新回合
             EndCurrentTurn();
+        }
+
+        public void EndEnemyTurn()
+        {
+            OnTeamTurnEnded?.Invoke(_currentTeam);
+            EndTurnPhase();
         }
 
         public void EndCurrentTurn()
@@ -157,7 +183,6 @@ namespace TurnBasedTactics.TurnSystem
             _currentPhase = TurnPhase.EndTurn;
             OnPhaseChanged?.Invoke(_currentPhase);
 
-            // 应用回合结束效果
             foreach (var unit in _allUnits)
             {
                 if (unit.IsAlive)
@@ -166,13 +191,11 @@ namespace TurnBasedTactics.TurnSystem
                 }
             }
 
-            // 检查战斗是否结束
             if (CheckBattleEnd())
             {
                 return;
             }
 
-            // 进入新回合
             StartNewTurn();
         }
 
@@ -184,7 +207,6 @@ namespace TurnBasedTactics.TurnSystem
             OnTurnChanged?.Invoke(_currentTurn);
             OnPhaseChanged?.Invoke(_currentPhase);
 
-            // 应用回合开始效果
             foreach (var unit in _allUnits)
             {
                 if (unit.IsAlive)
@@ -193,7 +215,6 @@ namespace TurnBasedTactics.TurnSystem
                 }
             }
 
-            // 开始玩家回合
             StartPlayerTurn();
         }
 
@@ -231,7 +252,6 @@ namespace TurnBasedTactics.TurnSystem
                 }
             }
 
-            // 没有可选单位
             _currentUnit = null;
             return false;
         }
@@ -374,5 +394,119 @@ namespace TurnBasedTactics.TurnSystem
 
             return aliveUnits;
         }
+
+        public void RecordUnitMoved(Character unit)
+        {
+            if (unit != null && !_unitsThatMovedThisTurn.Contains(unit.GetInstanceID()))
+            {
+                _unitsThatMovedThisTurn.Add(unit.GetInstanceID());
+            }
+        }
+
+        public void RecordUnitActed(Character unit)
+        {
+            if (unit != null && !_unitsThatActedThisTurn.Contains(unit.GetInstanceID()))
+            {
+                _unitsThatActedThisTurn.Add(unit.GetInstanceID());
+            }
+        }
+
+        public TurnSystemSaveData GetSaveData()
+        {
+            TurnSystemSaveData data = new TurnSystemSaveData
+            {
+                CurrentTurnNumber = _currentTurn,
+                CurrentPhase = (int)_currentPhase,
+                CurrentTurnPhase = (int)_currentPhase,
+                CurrentCharacterIndex = _currentCharacterIndex,
+                IsPlayerTurn = _currentTeam == Team.Player,
+                IsInCombat = _isBattleActive,
+                TurnCount = _currentTurn,
+                UnitsThatMovedThisTurn = _unitsThatMovedThisTurn.ToList(),
+                UnitsThatActedThisTurn = _unitsThatActedThisTurn.ToList()
+            };
+
+            return data;
+        }
+
+        public void LoadSaveData(TurnSystemSaveData data)
+        {
+            if (data == null)
+            {
+                return;
+            }
+
+            _currentTurn = data.CurrentTurnNumber;
+            _currentPhase = (TurnPhase)data.CurrentPhase;
+            _currentCharacterIndex = data.CurrentCharacterIndex;
+            _isBattleActive = data.IsInCombat;
+            _currentTeam = data.IsPlayerTurn ? Team.Player : Team.Enemy;
+
+            _unitsThatMovedThisTurn = data.UnitsThatMovedThisTurn != null 
+                ? new List<int>(data.UnitsThatMovedThisTurn) 
+                : new List<int>();
+            
+            _unitsThatActedThisTurn = data.UnitsThatActedThisTurn != null 
+                ? new List<int>(data.UnitsThatActedThisTurn) 
+                : new List<int>();
+        }
+
+        public CombatSaveData GetCombatSaveData(int levelIndex = 0, string levelName = "")
+        {
+            CombatSaveData data = new CombatSaveData
+            {
+                CurrentTurnNumber = _currentTurn,
+                CurrentPhase = (int)_currentPhase,
+                CurrentTurnPhase = (int)_currentPhase,
+                CurrentCharacterIndex = _currentCharacterIndex,
+                LevelIndex = levelIndex,
+                LevelName = levelName,
+                TurnCount = _currentTurn,
+                IsInCombat = _isBattleActive,
+                IsPlayerTurn = _currentTeam == Team.Player,
+                UnitsThatMovedThisTurn = _unitsThatMovedThisTurn.ToList(),
+                UnitsThatActedThisTurn = _unitsThatActedThisTurn.ToList()
+            };
+
+            data.PlayerUnits = new List<UnitSaveData>();
+            foreach (var unit in _playerUnits)
+            {
+                if (unit != null)
+                {
+                    data.PlayerUnits.Add(unit.GetSaveData());
+                }
+            }
+
+            data.EnemyUnits = new List<UnitSaveData>();
+            foreach (var unit in _enemyUnits)
+            {
+                if (unit != null)
+                {
+                    data.EnemyUnits.Add(unit.GetSaveData());
+                }
+            }
+
+            if (AI.AIManager.Instance != null)
+            {
+                data.AIManagerData = AI.AIManager.Instance.GetSaveData();
+            }
+
+            return data;
+        }
+    }
+
+    public enum VictoryConditionType
+    {
+        DefeatAllEnemies,
+        ReachTarget,
+        SurviveTurns,
+        DefeatSpecificEnemy
+    }
+
+    public enum DefeatConditionType
+    {
+        AllPlayerUnitsDefeated,
+        TurnsExpired,
+        SpecificUnitDefeated
     }
 }

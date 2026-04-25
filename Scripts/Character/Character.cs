@@ -5,6 +5,7 @@ using TurnBasedTactics.ScriptableObjects;
 using TurnBasedTactics.Grid;
 using TurnBasedTactics.Equipment;
 using TurnBasedTactics.Skills;
+using TurnBasedTactics.SaveSystem;
 using System.Collections.Generic;
 using System;
 
@@ -428,6 +429,199 @@ namespace TurnBasedTactics.Character
             }
             
             return availableSkills;
+        }
+
+        public virtual UnitSaveData GetSaveData()
+        {
+            UnitSaveData saveData = new UnitSaveData
+            {
+                InstanceId = GetInstanceID(),
+                CharacterDataId = _characterData != null ? _characterData.Id : "",
+                DisplayName = _characterData != null ? _characterData.DisplayName : gameObject.name,
+                Position = _gridPosition,
+                Team = _team,
+                Class = _characterData != null ? _characterData.CharacterClass : CharacterClass.Warrior,
+                Level = _currentLevel,
+                Experience = _currentExperience,
+                ExperienceToNextLevel = _experienceToNextLevel,
+                MaxHP = MaxHP,
+                CurrentHP = CurrentHP,
+                MaxMP = MaxMP,
+                CurrentMP = CurrentMP,
+                Attack = Attack,
+                Defense = Defense,
+                MagicAttack = MagicAttack,
+                MagicDefense = MagicDefense,
+                Speed = Speed,
+                MoveRange = MoveRange,
+                AttackRange = AttackRange,
+                IsAlive = _isAlive,
+                HasMoved = _hasMoved,
+                HasActed = _hasActed,
+                PositionX = transform.position.x,
+                PositionY = transform.position.y,
+                PositionZ = transform.position.z
+            };
+
+            if (_activeConditions != null && _activeConditions.Count > 0)
+            {
+                saveData.Conditions = new List<ConditionSaveData>();
+                foreach (var condition in _activeConditions)
+                {
+                    saveData.Conditions.Add(new ConditionSaveData
+                    {
+                        ConditionType = (int)condition.ConditionType,
+                        Duration = condition.Duration,
+                        StackCount = 1
+                    });
+                }
+            }
+
+            if (_skills != null && _skills.Count > 0)
+            {
+                saveData.Skills = new List<SkillSaveData>();
+                foreach (var skill in _skills)
+                {
+                    if (skill != null && skill.SkillData != null)
+                    {
+                        saveData.Skills.Add(new SkillSaveData
+                        {
+                            SkillDataId = skill.SkillData.Id,
+                            SkillName = skill.SkillData.DisplayName,
+                            Level = skill.Level,
+                            CurrentCooldown = skill.CurrentCooldown,
+                            Experience = skill.Experience,
+                            IsBasicAttack = false
+                        });
+                    }
+                }
+            }
+
+            if (_basicAttack != null && _basicAttack.SkillData != null)
+            {
+                if (saveData.Skills == null)
+                {
+                    saveData.Skills = new List<SkillSaveData>();
+                }
+                saveData.Skills.Add(new SkillSaveData
+                {
+                    SkillDataId = _basicAttack.SkillData.Id,
+                    SkillName = _basicAttack.SkillData.DisplayName,
+                    Level = _basicAttack.Level,
+                    CurrentCooldown = _basicAttack.CurrentCooldown,
+                    Experience = _basicAttack.Experience,
+                    IsBasicAttack = true
+                });
+            }
+
+            AIController aiController = GetComponent<AIController>();
+            if (aiController != null)
+            {
+                saveData.AIControllerData = new AIControllerSaveData
+                {
+                    AIType = (int)aiController.AIType
+                };
+            }
+
+            return saveData;
+        }
+
+        public virtual void LoadSaveData(UnitSaveData saveData, Dictionary<string, CharacterDataSO> characterDataLookup, Dictionary<string, SkillDataSO> skillDataLookup)
+        {
+            if (saveData == null)
+            {
+                return;
+            }
+
+            if (characterDataLookup != null && !string.IsNullOrEmpty(saveData.CharacterDataId))
+            {
+                if (characterDataLookup.TryGetValue(saveData.CharacterDataId, out var data))
+                {
+                    _characterData = data;
+                }
+            }
+
+            _team = saveData.Team;
+            _gridPosition = saveData.Position;
+            _currentLevel = saveData.Level;
+            _currentExperience = saveData.Experience;
+            _experienceToNextLevel = saveData.ExperienceToNextLevel;
+
+            _currentStats.MaxHP = saveData.MaxHP;
+            _currentStats.CurrentHP = saveData.CurrentHP;
+            _currentStats.MaxMP = saveData.MaxMP;
+            _currentStats.CurrentMP = saveData.CurrentMP;
+            _currentStats.Attack = saveData.Attack;
+            _currentStats.Defense = saveData.Defense;
+            _currentStats.MagicAttack = saveData.MagicAttack;
+            _currentStats.MagicDefense = saveData.MagicDefense;
+            _currentStats.Speed = saveData.Speed;
+            _currentStats.MoveRange = saveData.MoveRange;
+            _currentStats.AttackRange = saveData.AttackRange;
+
+            _isAlive = saveData.IsAlive;
+            _hasMoved = saveData.HasMoved;
+            _hasActed = saveData.HasActed;
+
+            transform.position = new Vector3(saveData.PositionX, saveData.PositionY, saveData.PositionZ);
+
+            _activeConditions.Clear();
+            if (saveData.Conditions != null)
+            {
+                foreach (var condData in saveData.Conditions)
+                {
+                    _activeConditions.Add(new ActiveCondition((ConditionType)condData.ConditionType, condData.Duration));
+                }
+            }
+
+            _skills.Clear();
+            _basicAttack = null;
+            
+            if (saveData.Skills != null && skillDataLookup != null)
+            {
+                foreach (var skillData in saveData.Skills)
+                {
+                    if (!string.IsNullOrEmpty(skillData.SkillDataId) && skillDataLookup.TryGetValue(skillData.SkillDataId, out var skill))
+                    {
+                        SkillInstance instance = new SkillInstance(skill, skillData.Level);
+                        instance.SetCooldown(skillData.CurrentCooldown);
+                        
+                        if (skillData.IsBasicAttack)
+                        {
+                            _basicAttack = instance;
+                        }
+                        else
+                        {
+                            _skills.Add(instance);
+                        }
+                    }
+                }
+            }
+
+            if (!_isAlive)
+            {
+                GridCell currentCell = GridManager.Instance.GetCell(_gridPosition);
+                if (currentCell != null)
+                {
+                    currentCell.SetUnit(null);
+                }
+            }
+        }
+
+        public virtual void UseMove()
+        {
+            _hasMoved = true;
+        }
+
+        public virtual void UseAction()
+        {
+            _hasActed = true;
+        }
+
+        public virtual void EndTurn()
+        {
+            _hasMoved = true;
+            _hasActed = true;
         }
     }
 

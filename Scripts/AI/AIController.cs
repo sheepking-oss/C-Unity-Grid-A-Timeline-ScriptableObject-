@@ -15,10 +15,18 @@ namespace TurnBasedTactics.AI
         [SerializeField] private float _aggressiveness = 0.7f;
         [SerializeField] private float _selfPreservation = 0.5f;
         [SerializeField] private float _supportPriority = 0.3f;
+        
+        [Header("高级配置")]
+        [SerializeField] private bool _allowAlternativePaths = true;
+        [SerializeField] private bool _allowForcedDisplacement = true;
+        [SerializeField] private bool _allowSwapWithAllies = true;
+        [SerializeField] private int _maxDecisionRetries = 3;
 
         private Character.Character _unit;
         private List<Character.Character> _playerUnits;
         private List<Character.Character> _allyUnits;
+        private int _currentRetryCount = 0;
+        private AIAction _lastAction;
 
         public AIType AIType => _aiType;
         public Character.Character Unit => _unit;
@@ -27,8 +35,9 @@ namespace TurnBasedTactics.AI
         {
             _unit = unit;
             _aiType = type;
+            _currentRetryCount = 0;
+            _lastAction = AIAction.CreateWait();
             
-            // 根据AI类型调整参数
             switch (_aiType)
             {
                 case AIType.Aggressive:
@@ -72,66 +81,104 @@ namespace TurnBasedTactics.AI
                 return AIAction.CreateWait();
             }
 
-            // 获取可用的技能
+            StuckDetectionResult stuckInfo = CheckStuckSituation();
+            
+            if (stuckInfo.IsStuck)
+            {
+                Debug.LogWarning($"{_unit.gameObject.name} detected stuck: {stuckInfo.StuckType}");
+                
+                AIAction stuckAction = HandleStuckSituation(stuckInfo);
+                if (stuckAction.ActionType != AIActionType.Wait)
+                {
+                    _currentRetryCount = 0;
+                    _lastAction = stuckAction;
+                    return stuckAction;
+                }
+            }
+
             List<SkillInstance> availableSkills = _unit.GetAvailableSkills();
 
-            // 检查是否可以攻击（不移动的情况下）
             List<Character.Character> attackableTargets = GetAttackableTargets();
             if (attackableTargets.Count > 0 && _unit.CanAct())
             {
-                // 可以直接攻击
                 Character.Character bestTarget = SelectBestAttackTarget(attackableTargets);
                 SkillInstance bestSkill = SelectBestSkill(bestTarget, availableSkills);
                 
                 GridCell targetCell = GridManager.Instance.GetCell(bestTarget.GridPosition);
-                return AIAction.CreateAttackOnly(targetCell, bestSkill);
-            }
-
-            // 检查是否需要移动
-            if (_unit.CanMove())
-            {
-                // 获取可到达的位置
-                List<GridCell> reachableCells = Pathfinding.Instance.GetReachableCells(
-                    _unit.GridPosition, _unit.MoveRange, _unit);
-
-                // 根据AI类型决定最佳位置
-                GridCell bestPosition = SelectBestPosition(reachableCells);
                 
-                if (bestPosition != null)
+                AIAction attackAction = AIAction.CreateAttackOnly(targetCell, bestSkill);
+                
+                if (ValidateAction(attackAction))
                 {
-                    // 检查移动后是否可以攻击
-                    List<Character.Character> targetsFromNewPos = GetTargetsFromPosition(bestPosition.Position);
-                    
-                    if (targetsFromNewPos.Count > 0 && _unit.CanAct())
-                    {
-                        Character.Character bestTarget = SelectBestAttackTarget(targetsFromNewPos);
-                        SkillInstance bestSkill = SelectBestSkill(bestTarget, availableSkills);
-                        
-                        GridCell targetCell = GridManager.Instance.GetCell(bestTarget.GridPosition);
-                        return AIAction.CreateMoveAndAttack(bestPosition, targetCell, bestSkill);
-                    }
-
-                    // 检查是否需要支持（治疗/增益）
-                    if (_supportPriority > 0.5f)
-                    {
-                        Character.Character supportTarget = FindBestSupportTarget(bestPosition.Position);
-                        if (supportTarget != null)
-                        {
-                            SkillInstance supportSkill = FindBestSupportSkill(supportTarget, availableSkills);
-                            if (supportSkill != null)
-                            {
-                                GridCell targetCell = GridManager.Instance.GetCell(supportTarget.GridPosition);
-                                return AIAction.CreateMoveAndSupport(bestPosition, targetCell, supportSkill);
-                            }
-                        }
-                    }
-
-                    // 只移动
-                    return AIAction.CreateMoveOnly(bestPosition);
+                    _currentRetryCount = 0;
+                    _lastAction = attackAction;
+                    return attackAction;
                 }
             }
 
-            // 检查是否可以使用支持技能（不移动的情况下）
+            if (_unit.CanMove() && _aiType != AIType.Static)
+            {
+                List<GridCell> reachableCells = GetReachableCellsWithAdvancedPathfinding();
+
+                if (reachableCells.Count > 0)
+                {
+                    GridCell bestPosition = SelectBestPosition(reachableCells);
+                    
+                    if (bestPosition != null)
+                    {
+                        List<Character.Character> targetsFromNewPos = GetTargetsFromPosition(bestPosition.Position);
+                        
+                        if (targetsFromNewPos.Count > 0 && _unit.CanAct())
+                        {
+                            Character.Character bestTarget = SelectBestAttackTarget(targetsFromNewPos);
+                            SkillInstance bestSkill = SelectBestSkill(bestTarget, availableSkills);
+                            
+                            GridCell targetCell = GridManager.Instance.GetCell(bestTarget.GridPosition);
+                            
+                            AIAction moveAttackAction = AIAction.CreateMoveAndAttack(bestPosition, targetCell, bestSkill);
+                            
+                            if (ValidateAction(moveAttackAction))
+                            {
+                                _currentRetryCount = 0;
+                                _lastAction = moveAttackAction;
+                                return moveAttackAction;
+                            }
+                        }
+
+                        if (_supportPriority > 0.5f)
+                        {
+                            Character.Character supportTarget = FindBestSupportTarget(bestPosition.Position);
+                            if (supportTarget != null)
+                            {
+                                SkillInstance supportSkill = FindBestSupportSkill(supportTarget, availableSkills);
+                                if (supportSkill != null)
+                                {
+                                    GridCell targetCell = GridManager.Instance.GetCell(supportTarget.GridPosition);
+                                    
+                                    AIAction moveSupportAction = AIAction.CreateMoveAndSupport(bestPosition, targetCell, supportSkill);
+                                    
+                                    if (ValidateAction(moveSupportAction))
+                                    {
+                                        _currentRetryCount = 0;
+                                        _lastAction = moveSupportAction;
+                                        return moveSupportAction;
+                                    }
+                                }
+                            }
+                        }
+
+                        AIAction moveOnlyAction = AIAction.CreateMoveOnly(bestPosition);
+                        
+                        if (ValidateAction(moveOnlyAction))
+                        {
+                            _currentRetryCount = 0;
+                            _lastAction = moveOnlyAction;
+                            return moveOnlyAction;
+                        }
+                    }
+                }
+            }
+
             if (_unit.CanAct() && _supportPriority > 0.3f)
             {
                 Character.Character supportTarget = FindBestSupportTarget(_unit.GridPosition);
@@ -141,13 +188,189 @@ namespace TurnBasedTactics.AI
                     if (supportSkill != null)
                     {
                         GridCell targetCell = GridManager.Instance.GetCell(supportTarget.GridPosition);
-                        return AIAction.CreateSupportOnly(targetCell, supportSkill);
+                        
+                        AIAction supportOnlyAction = AIAction.CreateSupportOnly(targetCell, supportSkill);
+                        
+                        if (ValidateAction(supportOnlyAction))
+                        {
+                            _currentRetryCount = 0;
+                            _lastAction = supportOnlyAction;
+                            return supportOnlyAction;
+                        }
                     }
                 }
             }
 
-            // 待机
+            _currentRetryCount = 0;
+            _lastAction = AIAction.CreateWait();
+            return _lastAction;
+        }
+
+        private StuckDetectionResult CheckStuckSituation()
+        {
+            if (AdvancedPathfinding.Instance != null)
+            {
+                return AdvancedPathfinding.Instance.DetectStuckSituation(_unit);
+            }
+
+            return new StuckDetectionResult { IsStuck = false };
+        }
+
+        private AIAction HandleStuckSituation(StuckDetectionResult stuckInfo)
+        {
+            if (_currentRetryCount >= _maxDecisionRetries)
+            {
+                Debug.LogWarning($"{_unit.gameObject.name} max retries reached, waiting");
+                return AIAction.CreateWait();
+            }
+
+            _currentRetryCount++;
+
+            if (AdvancedPathfinding.Instance != null && _allowForcedDisplacement)
+            {
+                GridCell currentCell = GridManager.Instance.GetCell(_unit.GridPosition);
+                
+                if (stuckInfo.StuckType == StuckType.SurroundedByAllies && _allowSwapWithAllies)
+                {
+                    GridPosition targetPos = FindBestTargetPosition();
+                    GridCell targetCell = GridManager.Instance.GetCell(targetPos);
+                    
+                    if (targetCell == null)
+                    {
+                        targetCell = currentCell;
+                    }
+
+                    ForcedDisplacementResult displacement = AdvancedPathfinding.Instance.TryForceDisplacement(
+                        _unit, targetCell, _allowSwapWithAllies);
+
+                    if (displacement.Success)
+                    {
+                        GridCell newPosCell = GridManager.Instance.GetCell(displacement.NewPosition);
+                        
+                        if (displacement.DisplacementType == DisplacementType.SwapWithAlly && displacement.SwapTarget != null)
+                        {
+                            Debug.Log($"{_unit.gameObject.name} swapping with {displacement.SwapTarget.gameObject.name}");
+                            ExecuteSwapWithAlly(displacement.SwapTarget);
+                        }
+
+                        return AIAction.CreateMoveOnly(newPosCell);
+                    }
+                }
+            }
+
             return AIAction.CreateWait();
+        }
+
+        private void ExecuteSwapWithAlly(Character.Character ally)
+        {
+            GridCell myCell = GridManager.Instance.GetCell(_unit.GridPosition);
+            GridCell allyCell = GridManager.Instance.GetCell(ally.GridPosition);
+
+            if (myCell == null || allyCell == null)
+            {
+                return;
+            }
+
+            GridPosition myPos = _unit.GridPosition;
+            GridPosition allyPos = ally.GridPosition;
+
+            myCell.SetUnit(null);
+            allyCell.SetUnit(null);
+
+            _unit.SetPosition(allyPos);
+            ally.SetPosition(myPos);
+
+            myCell.SetUnit(ally);
+            allyCell.SetUnit(_unit);
+
+            Debug.Log($"{_unit.gameObject.name} swapped positions with {ally.gameObject.name}");
+        }
+
+        private bool ValidateAction(AIAction action)
+        {
+            if (action.ActionType == _lastAction.ActionType && _currentRetryCount > 0)
+            {
+                if (_lastAction.TargetPosition != null && action.TargetPosition != null)
+                {
+                    if (_lastAction.TargetPosition.Position == action.TargetPosition.Position)
+                    {
+                        return false;
+                    }
+                }
+
+                if (_lastAction.AttackTarget != null && action.AttackTarget != null)
+                {
+                    if (_lastAction.AttackTarget.Position == action.AttackTarget.Position)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            if (action.ActionType == AIActionType.MoveAndAttack || 
+                action.ActionType == AIActionType.MoveOnly ||
+                action.ActionType == AIActionType.MoveAndSupport)
+            {
+                if (action.TargetPosition == null)
+                {
+                    return false;
+                }
+
+                if (action.TargetPosition.Position == _unit.GridPosition)
+                {
+                    return false;
+                }
+
+                if (!action.TargetPosition.CanBeStoppedOn(_unit))
+                {
+                    return false;
+                }
+
+                if (AdvancedPathfinding.Instance != null)
+                {
+                    PathfindingResult pathResult = AdvancedPathfinding.Instance.FindPathAdvanced(
+                        _unit.GridPosition,
+                        action.TargetPosition.Position,
+                        _unit,
+                        _allowAlternativePaths,
+                        _allowForcedDisplacement);
+
+                    if (pathResult.Status == PathfindingStatus.NoPathFound || 
+                        pathResult.Status == PathfindingStatus.TargetBlocked ||
+                        pathResult.Status == PathfindingStatus.InvalidPositions)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private List<GridCell> GetReachableCellsWithAdvancedPathfinding()
+        {
+            if (AdvancedPathfinding.Instance != null)
+            {
+                GridCell startCell = GridManager.Instance.GetCell(_unit.GridPosition);
+                if (startCell != null)
+                {
+                    return AdvancedPathfinding.Instance.GetAllReachableCells(startCell, _unit);
+                }
+            }
+
+            return Pathfinding.Instance.GetReachableCells(_unit.GridPosition, _unit.MoveRange, _unit);
+        }
+
+        private GridPosition FindBestTargetPosition()
+        {
+            List<Character.Character> attackableTargets = GetAttackableTargets();
+            if (attackableTargets.Count > 0)
+            {
+                Character.Character bestTarget = SelectBestAttackTarget(attackableTargets);
+                return bestTarget.GridPosition;
+            }
+
+            return _unit.GridPosition;
         }
 
         private List<Character.Character> GetAttackableTargets()
@@ -229,22 +452,17 @@ namespace TurnBasedTactics.AI
         {
             float score = 0f;
 
-            // 血量百分比（血量低的优先）
             float hpPercentage = (float)target.CurrentHP / target.MaxHP;
             score += (1f - hpPercentage) * 50f;
 
-            // 距离（近的优先）
             int distance = _unit.GridPosition.ManhattanDistance(target.GridPosition);
             score -= distance * 2f;
 
-            // 威胁等级（对我方威胁大的优先）
             float threatLevel = CalculateThreatLevel(target);
             score += threatLevel * 30f;
 
-            // 根据AI类型调整
             if (_aiType == AIType.Aggressive)
             {
-                // 激进型：优先攻击血量低的
                 score *= 1.2f;
             }
 
@@ -255,11 +473,9 @@ namespace TurnBasedTactics.AI
         {
             float threat = 0f;
 
-            // 基于攻击力
             threat += (float)target.Attack / 20f;
             threat += (float)target.MagicAttack / 20f;
 
-            // 基于职业
             if (target.CharacterData != null)
             {
                 switch (target.CharacterData.CharacterClass)
@@ -289,10 +505,8 @@ namespace TurnBasedTactics.AI
                 return null;
             }
 
-            // 优先使用基本攻击
             SkillInstance bestSkill = _unit.BasicAttack;
 
-            // 检查是否有更好的技能
             foreach (var skill in skills)
             {
                 if (skill == _unit.BasicAttack)
@@ -305,12 +519,10 @@ namespace TurnBasedTactics.AI
                     continue;
                 }
 
-                // 根据技能类型选择
                 SkillType skillType = skill.SkillData.SkillType;
                 
                 if (skillType == SkillType.Attack)
                 {
-                    // 攻击技能：选择伤害最高的
                     if (skill.ActualDamage > bestSkill?.ActualDamage)
                     {
                         bestSkill = skill;
@@ -348,11 +560,9 @@ namespace TurnBasedTactics.AI
         {
             float score = 0f;
 
-            // 地形加成
             score += position.GetDefenseBonus() * 2f;
             score += position.GetAvoidanceBonus() * 1.5f;
 
-            // 与敌人的距离
             float closestEnemyDistance = float.MaxValue;
             foreach (var enemy in _playerUnits)
             {
@@ -367,27 +577,22 @@ namespace TurnBasedTactics.AI
                 }
             }
 
-            // 根据AI类型调整距离评分
             if (_aiType == AIType.Aggressive)
             {
-                // 激进型：靠近敌人
                 score -= closestEnemyDistance * 3f;
             }
             else if (_aiType == AIType.Defensive)
             {
-                // 防御型：保持距离
                 score += closestEnemyDistance * 1f;
             }
             else
             {
-                // 平衡型：在攻击范围内
                 if (closestEnemyDistance <= _unit.AttackRange)
                 {
                     score += 10f;
                 }
             }
 
-            // 自我保护：远离危险
             if (_selfPreservation > 0.5f)
             {
                 int surroundingEnemies = 0;
@@ -441,15 +646,12 @@ namespace TurnBasedTactics.AI
         {
             float score = 0f;
 
-            // 血量百分比（血量低的优先）
             float hpPercentage = (float)target.CurrentHP / target.MaxHP;
             score += (1f - hpPercentage) * 80f;
 
-            // 距离
             int distance = fromPosition.ManhattanDistance(target.GridPosition);
             score -= distance * 2f;
 
-            // 目标重要性（是否有条件）
             if (target.HasCondition(ConditionType.Poisoned)) score += 20f;
             if (target.HasCondition(ConditionType.Burned)) score += 15f;
             if (target.HasCondition(ConditionType.Stunned)) score += 30f;
@@ -477,7 +679,6 @@ namespace TurnBasedTactics.AI
                 
                 if (skillType == SkillType.Healing)
                 {
-                    // 治疗技能：选择治疗量最高的
                     if (bestSkill == null || skill.ActualHealing > bestSkill.ActualHealing)
                     {
                         bestSkill = skill;
@@ -485,7 +686,6 @@ namespace TurnBasedTactics.AI
                 }
                 else if (skillType == SkillType.Buff)
                 {
-                    // 增益技能
                     if (bestSkill == null)
                     {
                         bestSkill = skill;
@@ -495,5 +695,41 @@ namespace TurnBasedTactics.AI
 
             return bestSkill;
         }
+
+        public AIControllerSaveData GetSaveData()
+        {
+            return new AIControllerSaveData
+            {
+                AIType = (int)_aiType,
+                Aggressiveness = _aggressiveness,
+                SelfPreservation = _selfPreservation,
+                SupportPriority = _supportPriority,
+                CurrentRetryCount = _currentRetryCount
+            };
+        }
+
+        public void LoadSaveData(AIControllerSaveData data)
+        {
+            if (data == null)
+            {
+                return;
+            }
+
+            _aiType = (AIType)data.AIType;
+            _aggressiveness = data.Aggressiveness;
+            _selfPreservation = data.SelfPreservation;
+            _supportPriority = data.SupportPriority;
+            _currentRetryCount = data.CurrentRetryCount;
+        }
+    }
+
+    [System.Serializable]
+    public class AIControllerSaveData
+    {
+        public int AIType;
+        public float Aggressiveness;
+        public float SelfPreservation;
+        public float SupportPriority;
+        public int CurrentRetryCount;
     }
 }
