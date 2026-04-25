@@ -1,6 +1,7 @@
 using UnityEngine;
 using TurnBasedTactics.DataStructures;
 using TurnBasedTactics.ScriptableObjects;
+using TurnBasedTactics.Combat;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -43,7 +44,6 @@ namespace TurnBasedTactics.Grid
             List<GridCell> openSet = new List<GridCell>();
             HashSet<GridCell> closedSet = new HashSet<GridCell>();
 
-            // 重置路径寻找数据
             for (int x = 0; x < _gridManager.Width; x++)
             {
                 for (int y = 0; y < _gridManager.Height; y++)
@@ -78,14 +78,12 @@ namespace TurnBasedTactics.Grid
                 {
                     if (!neighbor.IsWalkable || closedSet.Contains(neighbor))
                     {
-                        // 检查是否是目标位置（即使被占用）
                         if (neighbor != endCell)
                         {
                             continue;
                         }
                     }
 
-                    // 如果移动者存在，检查是否有敌方单位阻挡
                     if (mover != null && neighbor.IsOccupied && neighbor != endCell)
                     {
                         if (neighbor.Unit.Team != mover.Team)
@@ -184,10 +182,8 @@ namespace TurnBasedTactics.Grid
                         continue;
                     }
 
-                    // 检查是否有敌方单位阻挡
                     if (mover != null && neighbor.IsOccupied)
                     {
-                        // 敌方单位完全阻挡，友方单位可以通过但不能停驻
                         if (neighbor.Unit.Team != mover.Team)
                         {
                             continue;
@@ -205,7 +201,6 @@ namespace TurnBasedTactics.Grid
                 }
             }
 
-            // 移除起始位置（可选，视需求而定）
             reachableCells.Remove(startCell);
 
             return reachableCells;
@@ -216,22 +211,21 @@ namespace TurnBasedTactics.Grid
             return _gridManager.GetCellsInRange(startPos, attackRange, includeStartPos);
         }
 
-        public List<GridCell> GetSkillTargetCells(GridPosition startPos, ScriptableObjects.SkillDataSO skill, Character.Character caster)
+        public List<GridCell> GetSkillTargetCells(GridPosition startPos, SkillDataSO skill, Character.Character caster)
         {
             List<GridCell> targetCells = new List<GridCell>();
 
             switch (skill.TargetType)
             {
-                case Enums.SkillTargetType.Single:
+                case SkillTargetType.Single:
                     targetCells = _gridManager.GetCellsInRange(startPos, skill.Range, false);
                     break;
 
-                case Enums.SkillTargetType.Area:
+                case SkillTargetType.Area:
                     targetCells = _gridManager.GetCellsInRange(startPos, skill.Range, false);
                     break;
 
-                case Enums.SkillTargetType.Line:
-                    // 直线技能需要确定方向，这里暂时返回所有方向的直线
+                case SkillTargetType.Line:
                     GridPosition[] directions = new GridPosition[]
                     {
                         new GridPosition(0, 1),
@@ -246,7 +240,7 @@ namespace TurnBasedTactics.Grid
                     }
                     break;
 
-                case Enums.SkillTargetType.Self:
+                case SkillTargetType.Self:
                     GridCell selfCell = _gridManager.GetCell(startPos);
                     if (selfCell != null)
                     {
@@ -254,7 +248,7 @@ namespace TurnBasedTactics.Grid
                     }
                     break;
 
-                case Enums.SkillTargetType.AllAllies:
+                case SkillTargetType.AllAllies:
                     for (int x = 0; x < _gridManager.Width; x++)
                     {
                         for (int y = 0; y < _gridManager.Height; y++)
@@ -268,7 +262,7 @@ namespace TurnBasedTactics.Grid
                     }
                     break;
 
-                case Enums.SkillTargetType.AllEnemies:
+                case SkillTargetType.AllEnemies:
                     for (int x = 0; x < _gridManager.Width; x++)
                     {
                         for (int y = 0; y < _gridManager.Height; y++)

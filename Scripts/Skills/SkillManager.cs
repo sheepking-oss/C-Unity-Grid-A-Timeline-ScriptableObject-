@@ -4,6 +4,7 @@ using TurnBasedTactics.DataStructures;
 using TurnBasedTactics.ScriptableObjects;
 using TurnBasedTactics.Character;
 using TurnBasedTactics.Grid;
+using TurnBasedTactics.Combat;
 using System.Collections.Generic;
 using System;
 
@@ -19,17 +20,23 @@ namespace TurnBasedTactics.Skills
 
         private Character.Character _selectedCaster;
         private SkillInstance _selectedSkill;
-        private List<GridCell> _potentialTargets = new List<GridCell>();
+        private List<GridCell> _selectableTargetCells = new List<GridCell>();
+        private List<GridCell> _highlightedRangeCells = new List<GridCell>();
+        private List<GridCell> _highlightedAreaCells = new List<GridCell>();
         private bool _isSelectingTargets = false;
 
         public event Action<SkillInstance> OnSkillSelected;
         public event Action OnSkillDeselected;
-        public event Action<List<GridCell>> OnTargetsHighlighted;
+        public event Action<List<GridCell>> OnRangeHighlighted;
+        public event Action<List<GridCell>> OnTargetCellsHighlighted;
+        public event Action<List<GridCell>> OnAreaEffectHighlighted;
         public event Action<Character.Character, SkillInstance, List<GridCell>> OnSkillUsed;
 
         public Character.Character SelectedCaster => _selectedCaster;
         public SkillInstance SelectedSkill => _selectedSkill;
-        public List<GridCell> PotentialTargets => _potentialTargets;
+        public List<GridCell> SelectableTargetCells => _selectableTargetCells;
+        public List<GridCell> HighlightedRangeCells => _highlightedRangeCells;
+        public List<GridCell> HighlightedAreaCells => _highlightedAreaCells;
         public bool IsSelectingTargets => _isSelectingTargets;
 
         private void Awake()
@@ -61,11 +68,11 @@ namespace TurnBasedTactics.Skills
             _selectedSkill = skill;
             _isSelectingTargets = true;
 
-            // 计算可用目标
-            CalculatePotentialTargets();
+            CalculateRangesAndTargets();
 
             OnSkillSelected?.Invoke(skill);
-            OnTargetsHighlighted?.Invoke(_potentialTargets);
+            OnRangeHighlighted?.Invoke(_highlightedRangeCells);
+            OnTargetCellsHighlighted?.Invoke(_selectableTargetCells);
 
             Debug.Log($"Selected skill: {skill.SkillData.DisplayName}");
         }
@@ -75,67 +82,49 @@ namespace TurnBasedTactics.Skills
             _selectedCaster = null;
             _selectedSkill = null;
             _isSelectingTargets = false;
-            _potentialTargets.Clear();
+            _selectableTargetCells.Clear();
+            _highlightedRangeCells.Clear();
+            _highlightedAreaCells.Clear();
 
             OnSkillDeselected?.Invoke();
 
             Debug.Log("Deselected skill");
         }
 
-        private void CalculatePotentialTargets()
+        private void CalculateRangesAndTargets()
         {
             if (_selectedCaster == null || _selectedSkill == null)
             {
                 return;
             }
 
-            _potentialTargets.Clear();
+            _selectableTargetCells.Clear();
+            _highlightedRangeCells.Clear();
+            _highlightedAreaCells.Clear();
 
-            GridPosition casterPosition = _selectedCaster.GridPosition;
             SkillDataSO skillData = _selectedSkill.SkillData;
+            GridPosition casterPos = _selectedCaster.GridPosition;
 
-            switch (skillData.TargetType)
+            if (CombatRangeManager.Instance != null)
             {
-                case SkillTargetType.Single:
-                    // 单体目标：范围内所有有效目标
-                    _potentialTargets = Pathfinding.Instance.GetSkillTargetCells(
-                        casterPosition, skillData, _selectedCaster);
-                    break;
+                _selectableTargetCells = CombatRangeManager.Instance.GetSelectableTargetsForPreview(
+                    casterPos,
+                    skillData,
+                    _selectedCaster);
 
-                case SkillTargetType.Area:
-                    // 范围目标：先选择中心点，然后计算范围内所有目标
-                    _potentialTargets = Pathfinding.Instance.GetSkillTargetCells(
-                        casterPosition, skillData, _selectedCaster);
-                    break;
+                _highlightedRangeCells = CombatRangeManager.Instance.GetSkillRangeForDisplay(
+                    casterPos,
+                    skillData);
 
-                case SkillTargetType.Line:
-                    // 直线目标：所有直线方向
-                    _potentialTargets = Pathfinding.Instance.GetSkillTargetCells(
-                        casterPosition, skillData, _selectedCaster);
-                    break;
-
-                case SkillTargetType.Self:
-                    // 自身目标
-                    GridCell selfCell = GridManager.Instance.GetCell(casterPosition);
-                    if (selfCell != null)
-                    {
-                        _potentialTargets.Add(selfCell);
-                    }
-                    break;
-
-                case SkillTargetType.AllAllies:
-                case SkillTargetType.AllEnemies:
-                    // 所有目标：不需要选择
-                    _potentialTargets = Pathfinding.Instance.GetSkillTargetCells(
-                        casterPosition, skillData, _selectedCaster);
-                    break;
+                FilterTargetsBySkillType();
             }
-
-            // 过滤无效目标
-            FilterTargets();
+            else
+            {
+                Debug.LogError("CombatRangeManager not found!");
+            }
         }
 
-        private void FilterTargets()
+        private void FilterTargetsBySkillType()
         {
             if (_selectedSkill == null || _selectedCaster == null)
             {
@@ -145,36 +134,55 @@ namespace TurnBasedTactics.Skills
             List<GridCell> filteredTargets = new List<GridCell>();
             SkillDataSO skillData = _selectedSkill.SkillData;
 
-            foreach (var cell in _potentialTargets)
+            switch (skillData.TargetType)
             {
-                switch (skillData.SkillType)
-                {
-                    case SkillType.Attack:
-                    case SkillType.Debuff:
-                        // 攻击和减益技能：只能对敌方使用
-                        if (cell.IsOccupied && cell.Unit.Team != _selectedCaster.Team)
+                case SkillTargetType.Single:
+                case SkillTargetType.Area:
+                case SkillTargetType.Line:
+                    foreach (var cell in _selectableTargetCells)
+                    {
+                        switch (skillData.SkillType)
                         {
-                            filteredTargets.Add(cell);
-                        }
-                        break;
+                            case SkillType.Attack:
+                            case SkillType.Debuff:
+                                if (cell.IsOccupied && cell.Unit.Team != _selectedCaster.Team)
+                                {
+                                    filteredTargets.Add(cell);
+                                }
+                                else if (skillData.TargetType == SkillTargetType.Area || 
+                                         skillData.TargetType == SkillTargetType.Line)
+                                {
+                                    filteredTargets.Add(cell);
+                                }
+                                break;
 
-                    case SkillType.Healing:
-                    case SkillType.Buff:
-                        // 治疗和增益技能：只能对友方使用
-                        if (cell.IsOccupied && cell.Unit.Team == _selectedCaster.Team)
-                        {
-                            filteredTargets.Add(cell);
-                        }
-                        break;
+                            case SkillType.Healing:
+                            case SkillType.Buff:
+                                if (cell.IsOccupied && cell.Unit.Team == _selectedCaster.Team)
+                                {
+                                    filteredTargets.Add(cell);
+                                }
+                                else if (skillData.TargetType == SkillTargetType.Area)
+                                {
+                                    filteredTargets.Add(cell);
+                                }
+                                break;
 
-                    case SkillType.Utility:
-                        // 工具技能：视情况而定
-                        filteredTargets.Add(cell);
-                        break;
-                }
+                            case SkillType.Utility:
+                                filteredTargets.Add(cell);
+                                break;
+                        }
+                    }
+                    break;
+
+                case SkillTargetType.Self:
+                case SkillTargetType.AllAllies:
+                case SkillTargetType.AllEnemies:
+                    filteredTargets = _selectableTargetCells;
+                    break;
             }
 
-            _potentialTargets = filteredTargets;
+            _selectableTargetCells = filteredTargets;
         }
 
         public bool IsValidTarget(GridCell targetCell)
@@ -184,97 +192,70 @@ namespace TurnBasedTactics.Skills
                 return false;
             }
 
-            return _potentialTargets.Contains(targetCell);
+            if (targetCell == null)
+            {
+                return false;
+            }
+
+            return _selectableTargetCells.Contains(targetCell);
+        }
+
+        public void PreviewAreaEffect(GridCell targetCell)
+        {
+            if (!_isSelectingTargets || _selectedSkill == null)
+            {
+                return;
+            }
+
+            if (!IsValidTarget(targetCell))
+            {
+                _highlightedAreaCells.Clear();
+                OnAreaEffectHighlighted?.Invoke(_highlightedAreaCells);
+                return;
+            }
+
+            _highlightedAreaCells = CalculateAreaEffectTargets(targetCell);
+            OnAreaEffectHighlighted?.Invoke(_highlightedAreaCells);
+        }
+
+        private List<GridCell> CalculateAreaEffectTargets(GridCell targetCell)
+        {
+            if (_selectedSkill == null || _selectedCaster == null)
+            {
+                return new List<GridCell>();
+            }
+
+            List<GridCell> affectedCells = new List<GridCell>();
+
+            if (CombatRangeManager.Instance != null)
+            {
+                affectedCells = CombatRangeManager.Instance.GetAffectedTargetsForPreview(
+                    _selectedCaster.GridPosition,
+                    targetCell.Position,
+                    _selectedSkill.SkillData);
+            }
+
+            return affectedCells;
         }
 
         public List<GridCell> GetAffectedTargets(GridCell targetCell)
         {
-            if (_selectedSkill == null)
+            if (_selectedSkill == null || _selectedCaster == null)
             {
                 return new List<GridCell>();
             }
 
             List<GridCell> affectedTargets = new List<GridCell>();
-            SkillDataSO skillData = _selectedSkill.SkillData;
 
-            switch (skillData.TargetType)
+            if (CombatRangeManager.Instance != null)
             {
-                case SkillTargetType.Single:
-                case SkillTargetType.Self:
-                    affectedTargets.Add(targetCell);
-                    break;
-
-                case SkillTargetType.Area:
-                    // 范围攻击：计算以目标为中心的范围内所有目标
-                    affectedTargets = GridManager.Instance.GetCellsInRange(
-                        targetCell.Position, skillData.AreaOfEffect, true);
-                    break;
-
-                case SkillTargetType.Line:
-                    // 直线攻击：计算从施法者到目标的直线上所有目标
-                    affectedTargets = GetLineTargets(targetCell);
-                    break;
-
-                case SkillTargetType.AllAllies:
-                case SkillTargetType.AllEnemies:
-                    affectedTargets = _potentialTargets;
-                    break;
+                affectedTargets = CombatRangeManager.Instance.GetAffectedTargets(
+                    _selectedCaster.GridPosition,
+                    targetCell.Position,
+                    _selectedSkill.SkillData);
             }
 
             return affectedTargets;
-        }
-
-        private List<GridCell> GetLineTargets(GridCell targetCell)
-        {
-            List<GridCell> lineTargets = new List<GridCell>();
-            
-            if (_selectedCaster == null)
-            {
-                return lineTargets;
-            }
-
-            GridPosition startPos = _selectedCaster.GridPosition;
-            GridPosition endPos = targetCell.Position;
-
-            // 计算方向
-            int dx = Math.Abs(endPos.X - startPos.X);
-            int dy = Math.Abs(endPos.Y - startPos.Y);
-
-            int sx = startPos.X < endPos.X ? 1 : -1;
-            int sy = startPos.Y < endPos.Y ? 1 : -1;
-            int err = dx - dy;
-
-            GridPosition currentPos = startPos;
-
-            while (true)
-            {
-                GridCell cell = GridManager.Instance.GetCell(currentPos);
-                if (cell != null)
-                {
-                    lineTargets.Add(cell);
-                }
-
-                if (currentPos == endPos)
-                {
-                    break;
-                }
-
-                int e2 = 2 * err;
-
-                if (e2 > -dy)
-                {
-                    err -= dy;
-                    currentPos.X += sx;
-                }
-
-                if (e2 < dx)
-                {
-                    err += dx;
-                    currentPos.Y += sy;
-                }
-            }
-
-            return lineTargets;
         }
 
         public bool ExecuteSkill(GridCell targetCell)
@@ -290,26 +271,38 @@ namespace TurnBasedTactics.Skills
                 return false;
             }
 
-            // 获取所有受影响的目标
+            if (_selectedSkill.SkillData.RequiresLineOfSight)
+            {
+                if (CombatRangeManager.Instance != null)
+                {
+                    bool hasLOS = CombatRangeManager.Instance.HasLineOfSight(
+                        _selectedCaster.GridPosition,
+                        targetCell.Position,
+                        _selectedSkill.SkillData);
+
+                    if (!hasLOS)
+                    {
+                        Debug.Log("No line of sight to target!");
+                        return false;
+                    }
+                }
+            }
+
             List<GridCell> affectedTargets = GetAffectedTargets(targetCell);
 
-            // 使用技能
             bool success = _selectedSkill.Use(_selectedCaster, affectedTargets);
 
             if (success)
             {
-                // 标记施法者已行动
                 _selectedCaster.SetHasActed(true);
 
-                // 播放技能效果
                 PlaySkillEffects(affectedTargets);
 
                 OnSkillUsed?.Invoke(_selectedCaster, _selectedSkill, affectedTargets);
 
-                Debug.Log($"{_selectedCaster.gameObject.name} used {_selectedSkill.SkillData.DisplayName}!");
+                Debug.Log($"{_selectedCaster.gameObject.name} used {_selectedSkill.SkillData.DisplayName} on {affectedTargets.Count} targets!");
             }
 
-            // 取消选择技能
             DeselectSkill();
 
             return success;
@@ -327,7 +320,6 @@ namespace TurnBasedTactics.Skills
 
             if (effectPrefab == null)
             {
-                // 使用默认效果
                 switch (skillData.SkillType)
                 {
                     case SkillType.Attack:
@@ -358,13 +350,11 @@ namespace TurnBasedTactics.Skills
                 return;
             }
 
-            // 减少基本攻击冷却（如果有）
             if (unit.BasicAttack != null)
             {
                 unit.BasicAttack.ReduceCooldown();
             }
 
-            // 减少所有技能冷却
             foreach (var skill in unit.Skills)
             {
                 skill.ReduceCooldown();
@@ -400,11 +390,9 @@ namespace TurnBasedTactics.Skills
             int attackPower = skill.SkillData.IsMagicDamage ? attacker.MagicAttack : attacker.Attack;
             int defensePower = skill.SkillData.IsMagicDamage ? defender.MagicDefense : defender.Defense;
 
-            // 计算伤害
             int totalDamage = baseDamage + Mathf.FloorToInt(attackPower * 0.5f);
             int actualDamage = Mathf.Max(1, totalDamage - defensePower);
 
-            // 检查地形加成
             GridCell attackerCell = GridManager.Instance.GetCell(attacker.GridPosition);
             GridCell defenderCell = GridManager.Instance.GetCell(defender.GridPosition);
 
@@ -429,11 +417,15 @@ namespace TurnBasedTactics.Skills
             }
 
             int baseHealing = skill.ActualHealing;
-            
-            // 治疗者加成
             int healingBonus = Mathf.FloorToInt(healer.MagicAttack * 0.3f);
-            
+
             return baseHealing + healingBonus;
+        }
+
+        public void ClearAllHighlights()
+        {
+            _highlightedRangeCells.Clear();
+            _highlightedAreaCells.Clear();
         }
     }
 }
